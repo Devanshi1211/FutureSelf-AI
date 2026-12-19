@@ -1,0 +1,13 @@
+fastapi
+uvicorn
+openai
+ollama
+sqlalchemy
+SpeechRecognition
+sounddevice
+numpy
+pyttsx3
+httpx
+python-dotenv
+plyer
+pytest

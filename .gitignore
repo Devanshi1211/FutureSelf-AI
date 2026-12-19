@@ -1,0 +1,50 @@
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Vite
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+config.py
+
+# Local SQLite databases & runtime state
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+reminders.json
+tasks.json
+
+# Personal profile
+personality.txt
+
+# Personal audio recordings
+*.wav
+*.mp3
+*.m4a
+
+# Local backups & logs
+_backup_*/
+*.log
+
+# Obsolete legacy scripts & old UI (kept locally, excluded from GitHub)
+/assistent.py
+/audio1.py
+/backend.py
+/check.py
+/database.py
+/faltu.py
+/voice.py
+/frontend/
+/static/
+/templates/

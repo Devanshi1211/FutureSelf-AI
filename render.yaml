@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: futureself-ai
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt && cd web && npm ci && npm run build
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OLLAMA_HOST
+        sync: false
+      - key: FUTURESELF_DB_PATH
+        value: /var/data/futureself.db
+    disk:
+      name: futureself-data
+      mountPath: /var/data
+      sizeGB: 1
