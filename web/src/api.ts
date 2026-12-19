@@ -6,10 +6,10 @@ export interface ProviderStatus {
 }
 
 export interface SettingsResponse {
-  ai_provider: 'openai' | 'ollama';
+  ai_provider: 'gemini' | 'ollama';
   tts_enabled: boolean;
   providers: {
-    openai: ProviderStatus;
+    gemini: ProviderStatus;
     ollama: ProviderStatus;
   };
 }

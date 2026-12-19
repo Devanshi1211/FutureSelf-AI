@@ -1,6 +1,6 @@
 fastapi
 uvicorn
-openai
+google-genai
 ollama
 sqlalchemy
 SpeechRecognition

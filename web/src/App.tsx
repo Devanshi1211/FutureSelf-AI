@@ -508,7 +508,7 @@ export default function App() {
     }
   };
 
-  const switchProvider = async (provider: 'openai' | 'ollama') => {
+  const switchProvider = async (provider: 'gemini' | 'ollama') => {
     setErrorMsg(null);
     try {
       const updated = await api.updateSettings({ ai_provider: provider });
@@ -639,7 +639,7 @@ export default function App() {
             ? 'listening'
             : 'idle';
   const activeProviderStatus =
-    settings?.ai_provider === 'ollama' ? settings.providers.ollama : settings?.providers.openai;
+    settings?.ai_provider === 'ollama' ? settings.providers.ollama : settings?.providers.gemini;
 
   return (
     <div className="app-shell">
@@ -663,7 +663,9 @@ export default function App() {
 
           {settings && (
             <span className={`status-pill ${activeProviderStatus?.available ? 'ok' : 'warn'}`}>
-              {settings.ai_provider === 'openai' ? 'OpenAI GPT-4o-mini' : 'Ollama Llama 3'}
+              {settings.ai_provider === 'gemini'
+                ? `Gemini (${settings.providers.gemini.model})`
+                : 'Ollama Llama 3'}
             </span>
           )}
 
@@ -1108,18 +1110,18 @@ export default function App() {
             </div>
 
             <div
-              className={`provider-option ${settings.ai_provider === 'openai' ? 'selected' : ''}`}
-              onClick={() => switchProvider('openai')}
+              className={`provider-option ${settings.ai_provider === 'gemini' ? 'selected' : ''}`}
+              onClick={() => switchProvider('gemini')}
             >
               <div className="row-between">
-                <strong>OpenAI — GPT-4o-mini (Cloud)</strong>
+                <strong>Google Gemini — {settings.providers.gemini.model} (Cloud)</strong>
                 <span
-                  className={`status-pill ${settings.providers.openai.available ? 'ok' : 'warn'}`}
+                  className={`status-pill ${settings.providers.gemini.available ? 'ok' : 'warn'}`}
                 >
-                  {settings.providers.openai.available ? 'Available' : 'Unavailable'}
+                  {settings.providers.gemini.available ? 'Available' : 'Unavailable'}
                 </span>
               </div>
-              <span className="muted">{settings.providers.openai.reason}</span>
+              <span className="muted">{settings.providers.gemini.reason}</span>
             </div>
 
             <div

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 load_dotenv()
 
-from backend.ai_service import check_ollama_status, check_openai_status, load_personality
+from backend.ai_service import check_gemini_status, check_ollama_status, load_personality
 from backend.assistant_service import (
     WEBSITE_SHORTCUTS,
     acknowledge_all_reminders,
@@ -122,12 +122,14 @@ class ShortcutRequest(BaseModel):
 def health() -> Dict[str, Any]:
     with get_db_session() as db:
         provider = get_setting(db, "ai_provider", "ollama")
+        if provider == "openai":
+            provider = "gemini"
         tts_enabled = get_setting(db, "tts_enabled", "true") == "true"
     return {
         "status": "ok",
         "active_provider": provider,
         "tts_enabled": tts_enabled,
-        "openai": check_openai_status(),
+        "gemini": check_gemini_status(),
         "ollama": check_ollama_status(),
     }
 
@@ -395,12 +397,14 @@ def open_shortcut(site_key: str, req: ShortcutRequest) -> Dict[str, Any]:
 def get_settings() -> Dict[str, Any]:
     with get_db_session() as db:
         provider = get_setting(db, "ai_provider", "ollama")
+        if provider == "openai":
+            provider = "gemini"
         tts_enabled = get_setting(db, "tts_enabled", "true") == "true"
     return {
         "ai_provider": provider,
         "tts_enabled": tts_enabled,
         "providers": {
-            "openai": check_openai_status(),
+            "gemini": check_gemini_status(),
             "ollama": check_ollama_status(),
         },
     }
@@ -411,8 +415,8 @@ def update_settings(req: SettingsUpdate) -> Dict[str, Any]:
     with get_db_session() as db:
         if req.ai_provider is not None:
             p = req.ai_provider.lower().strip()
-            if p not in {"openai", "ollama"}:
-                raise HTTPException(status_code=400, detail="ai_provider must be 'openai' or 'ollama'")
+            if p not in {"gemini", "ollama"}:
+                raise HTTPException(status_code=400, detail="ai_provider must be 'gemini' or 'ollama'")
             set_setting(db, "ai_provider", p)
         if req.tts_enabled is not None:
             set_setting(db, "tts_enabled", "true" if req.tts_enabled else "false")

@@ -1,6 +1,6 @@
 """Integration and regression tests for FutureSelf AI unified backend.
 
-All tests are independent of external Ollama/OpenAI services via mocks.
+All tests are independent of external Ollama/Gemini network calls via mocks.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from backend.voice_service import voice_manager  # noqa: E402
 
 
 def _mock_provider_checks(monkeypatch) -> None:
-    """Prevent live network calls to Ollama/OpenAI during unit/API tests."""
+    """Prevent live network calls to Ollama during unit/API tests."""
     ollama_stub = lambda force_refresh=False: {  # noqa: E731
         "provider": "ollama",
         "model": "llama3",
@@ -62,9 +62,9 @@ def test_root_and_settings(monkeypatch):
         settings_res = client.get("/api/settings")
         assert settings_res.status_code == 200
         data = settings_res.json()
-        assert data["ai_provider"] in {"openai", "ollama"}
+        assert data["ai_provider"] in {"gemini", "ollama"}
         assert "tts_enabled" in data
-        assert "providers" in data
+        assert "gemini" in data["providers"] and "ollama" in data["providers"]
 
 
 def test_health_and_profile(monkeypatch):
@@ -74,8 +74,8 @@ def test_health_and_profile(monkeypatch):
         assert res.status_code == 200
         data = res.json()
         assert data["status"] == "ok"
-        assert data["active_provider"] in {"openai", "ollama"}
-        assert "openai" in data and "ollama" in data
+        assert data["active_provider"] in {"gemini", "ollama"}
+        assert "gemini" in data and "ollama" in data
 
         prof = client.get("/api/profile")
         assert prof.status_code == 200
@@ -101,13 +101,13 @@ def test_chat_and_stream_mocked(monkeypatch):
         lang = detect_language(user_message)
         return {
             "reply": f"[{lang}] Mocked reply for: {user_message}",
-            "provider": provider or "openai",
+            "provider": provider or "gemini",
             "model": "mock-model",
         }
 
     def fake_stream(user_message, provider, history=None, schedule_summary="", pending_tasks_summary=""):
         lang = detect_language(user_message)
-        yield {"type": "meta", "provider": provider or "openai", "model": "mock-model"}
+        yield {"type": "meta", "provider": provider or "gemini", "model": "mock-model"}
         yield {"type": "delta", "text": f"[{lang}] "}
         yield {"type": "delta", "text": f"Streamed: {user_message}"}
 
@@ -120,13 +120,13 @@ def test_chat_and_stream_mocked(monkeypatch):
             ("आप कैसे हैं?", "[hi]"),
             ("સરસ છે તમે!", "[gu]"),
         ]:
-            chat_res = client.post("/api/chat", json={"message": prompt, "provider": "openai"})
+            chat_res = client.post("/api/chat", json={"message": prompt, "provider": "gemini"})
             assert chat_res.status_code == 200
             payload = chat_res.json()
             assert expected_tag in payload["response"]
             assert payload["model"] == "mock-model"
 
-        stream_res = client.post("/api/chat/stream", json={"message": "Kem cho?", "provider": "openai"})
+        stream_res = client.post("/api/chat/stream", json={"message": "Kem cho?", "provider": "gemini"})
         assert stream_res.status_code == 200
         events = [
             json.loads(line.replace("data:", "", 1).strip())
@@ -249,7 +249,7 @@ def test_provider_switching_and_history(monkeypatch):
     _mock_provider_checks(monkeypatch)
     with TestClient(app) as client:
         orig = client.get("/api/settings").json()["ai_provider"]
-        target = "ollama" if orig == "openai" else "openai"
+        target = "ollama" if orig == "gemini" else "gemini"
         sw = client.post("/api/settings", json={"ai_provider": target})
         assert sw.status_code == 200
         assert sw.json()["ai_provider"] == target
@@ -334,3 +334,65 @@ def test_render_mode_guards(monkeypatch):
 
     start_res = voice_manager.start_voice_mode(lambda t: t)
     assert start_res["started"] is False
+
+
+def test_gemini_sdk_integration_and_errors(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-placeholder-not-real")
+
+    class _Resp:
+        def __init__(self, text):
+            self.text = text
+
+    class _Models:
+        def generate_content(self, model, contents, config):
+            assert model == ai_service.GEMINI_MODEL
+            assert config.system_instruction
+            assert len(contents) == 3  # 1 history turn (user+model) + current user
+            return _Resp("Hello from mocked Gemini!")
+
+        def generate_content_stream(self, model, contents, config):
+            yield _Resp("Part 1 ")
+            yield _Resp("Part 2")
+
+    class _FakeClient:
+        models = _Models()
+
+    monkeypatch.setattr(ai_service, "_get_gemini_client", lambda: _FakeClient())
+
+    res = ai_service.generate_ai_reply(
+        "Hi Gemini",
+        provider="gemini",
+        history=[{"message": "Earlier", "response": "Earlier reply"}],
+    )
+    assert res["provider"] == "gemini"
+    assert res["model"] == ai_service.GEMINI_MODEL
+    assert res["reply"] == "Hello from mocked Gemini!"
+
+    chunks = list(ai_service.stream_ai_reply("Stream test", provider="gemini"))
+    assert chunks[0] == {"type": "meta", "provider": "gemini", "model": ai_service.GEMINI_MODEL}
+    assert "".join(c["text"] for c in chunks[1:]) == "Part 1 Part 2"
+
+    # Error mapping checks (invalid key, quota, unavailable model, network timeout)
+    assert "invalid" in ai_service._format_gemini_error(RuntimeError("401 API_KEY_INVALID")).lower()
+    assert "quota" in ai_service._format_gemini_error(RuntimeError("429 RESOURCE_EXHAUSTED")).lower()
+    assert "unavailable" in ai_service._format_gemini_error(RuntimeError("404 NOT_FOUND")).lower()
+    assert "network" in ai_service._format_gemini_error(TimeoutError("Request timed out")).lower()
+
+
+def test_render_startup_with_gemini_key(monkeypatch):
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-placeholder-not-real")
+    monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:11434")
+
+    # Simulate fresh app_settings state on Render
+    with get_db_session() as db:
+        from backend.database import AppSetting
+
+        db.query(AppSetting).filter(AppSetting.key == "ai_provider").delete()
+
+    with TestClient(app) as client:
+        health = client.get("/api/health").json()
+        assert health["status"] == "ok"
+        assert health["active_provider"] == "gemini"
+        assert health["gemini"]["available"] is True
+        assert health["ollama"]["available"] is False

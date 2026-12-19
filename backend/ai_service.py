@@ -1,9 +1,9 @@
-"""AI provider service supporting OpenAI (gpt-4o-mini) and Ollama (llama3.2:1b + llama3).
+"""AI provider service supporting Google Gemini (gemini-2.5-flash) and Ollama (llama3.2:1b + llama3).
 
 Optimizations:
-- Persistent HTTP / Ollama / OpenAI clients (connection reuse)
+- Persistent HTTP / Ollama / Gemini clients (connection reuse)
 - Cached personality.txt & compact digest for simple queries
-- 30-second cached Ollama availability check
+- 120-second cached Ollama availability check
 - Smart model routing: llama3.2:1b for simple queries, llama3 for complex queries
 - Streaming token generator for progressive UI and early TTS
 """
@@ -19,14 +19,16 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
-from openai import OpenAI
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 
 logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PERSONALITY_PATH = BASE_DIR / "personality.txt"
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
-OPENAI_MODEL = "gpt-4o-mini"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
 OLLAMA_MODEL = "llama3"
 OLLAMA_FAST_MODEL = "llama3.2:1b"
 
@@ -76,8 +78,8 @@ COMPLEX_KEYWORDS = (
 # Persistent clients & caches
 _http_client = httpx.Client(timeout=15.0)
 _ollama_client: Any = None
-_openai_client: Optional[OpenAI] = None
-_openai_client_key: str = ""
+_gemini_client: Optional[genai.Client] = None
+_gemini_client_key: str = ""
 
 _personality_cache: str = ""
 _personality_mtime: float = -1.0
@@ -96,13 +98,16 @@ def _get_ollama_client():
     return _ollama_client
 
 
-def _get_openai_client() -> OpenAI:
-    global _openai_client, _openai_client_key
-    key = os.getenv("OPENAI_API_KEY", "").strip()
-    if _openai_client is None or _openai_client_key != key:
-        _openai_client = OpenAI(api_key=key, timeout=30.0, max_retries=2)
-        _openai_client_key = key
-    return _openai_client
+def _get_gemini_client() -> genai.Client:
+    global _gemini_client, _gemini_client_key
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if _gemini_client is None or _gemini_client_key != key:
+        _gemini_client = genai.Client(
+            api_key=key,
+            http_options=genai_types.HttpOptions(timeout=30_000),
+        )
+        _gemini_client_key = key
+    return _gemini_client
 
 
 def load_personality() -> str:
@@ -164,21 +169,21 @@ def is_complex_query(user_message: str) -> bool:
     return any(kw in text for kw in COMPLEX_KEYWORDS)
 
 
-def check_openai_status() -> Dict[str, Any]:
-    """Check whether OpenAI API key is configured (without exposing the key)."""
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+def check_gemini_status() -> Dict[str, Any]:
+    """Check whether GEMINI_API_KEY is configured (without exposing the key)."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return {
-            "provider": "openai",
-            "model": OPENAI_MODEL,
+            "provider": "gemini",
+            "model": GEMINI_MODEL,
             "available": False,
-            "reason": "OPENAI_API_KEY environment variable is not set.",
+            "reason": "GEMINI_API_KEY environment variable is not set.",
         }
     return {
-        "provider": "openai",
-        "model": OPENAI_MODEL,
+        "provider": "gemini",
+        "model": GEMINI_MODEL,
         "available": True,
-        "reason": "OpenAI API key configured.",
+        "reason": f"Gemini API key configured ({GEMINI_MODEL}).",
     }
 
 
@@ -192,7 +197,7 @@ def check_ollama_status(force_refresh: bool = False) -> Dict[str, Any]:
             "model": OLLAMA_MODEL,
             "available": False,
             "models": [],
-            "reason": "Local Ollama is not available on Render. Use OpenAI or configure an external OLLAMA_HOST.",
+            "reason": "Local Ollama is not available on Render. Use Google Gemini or configure an external OLLAMA_HOST.",
         }
     now = time.monotonic()
     if not force_refresh and _ollama_status_cache is not None and (now - _ollama_status_ts) < _OLLAMA_CACHE_TTL:
@@ -310,6 +315,78 @@ def _build_messages(
     return messages
 
 
+def _build_gemini_payload(
+    user_message: str,
+    history: Optional[List[Dict[str, str]]],
+    schedule_summary: str,
+    pending_tasks_summary: str,
+    complex_mode: bool,
+) -> tuple[str, List[genai_types.Content]]:
+    """Build system instruction and multi-turn Content list for Gemini."""
+    detected_lang = detect_language(user_message)
+    system_prompt = build_system_prompt(
+        schedule_summary=schedule_summary,
+        pending_tasks_summary=pending_tasks_summary,
+        compact=not complex_mode,
+        detected_lang=detected_lang,
+    )
+    contents: List[genai_types.Content] = []
+    history_limit = 6 if complex_mode else 3
+    if history:
+        for turn in history[-history_limit:]:
+            msg = turn.get("message") or ""
+            resp = turn.get("response") or ""
+            if detected_lang == "en" and any(ord(ch) > 0x024F for ch in resp):
+                continue
+            if msg:
+                contents.append(
+                    genai_types.Content(
+                        role="user",
+                        parts=[genai_types.Part.from_text(text=msg)],
+                    )
+                )
+            if resp:
+                contents.append(
+                    genai_types.Content(
+                        role="model",
+                        parts=[genai_types.Part.from_text(text=resp)],
+                    )
+                )
+    final_prompt = (
+        f"[{language_instruction(detected_lang)}]\n{user_message}"
+        if detected_lang != "en"
+        else user_message
+    )
+    contents.append(
+        genai_types.Content(
+            role="user",
+            parts=[genai_types.Part.from_text(text=final_prompt)],
+        )
+    )
+    return system_prompt, contents
+
+
+def _format_gemini_error(exc: Exception) -> str:
+    """Return a clear, safe error message without leaking any API key."""
+    msg = str(exc)
+    lower = msg.lower()
+    status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+
+    if status_code in (401, 403) or "api_key_invalid" in lower or "api key not valid" in lower or "permission_denied" in lower:
+        return "Gemini API key is invalid or unauthorized. Please check GEMINI_API_KEY."
+    if status_code == 429 or "resource_exhausted" in lower or "quota" in lower or "rate limit" in lower:
+        return "Gemini API quota or rate limit exceeded. Please try again shortly."
+    if status_code == 404 or "not_found" in lower or "is not found" in lower or "unsupported model" in lower:
+        return f"Configured Gemini model '{GEMINI_MODEL}' is unavailable. Update GEMINI_MODEL or check API access."
+    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, TimeoutError, ConnectionError)) or any(
+        tok in lower for tok in ("timeout", "timed out", "connection", "connecterror", "getaddrinfo", "network")
+    ):
+        return "Network error or timeout while connecting to Google Gemini API. Please check your connection and retry."
+    if isinstance(exc, genai_errors.APIError):
+        return f"Gemini API error ({status_code or 'unknown'}): {msg}"
+    return f"Gemini error: {msg}"
+
+
 def generate_ai_reply(
     user_message: str,
     provider: str,
@@ -317,33 +394,41 @@ def generate_ai_reply(
     schedule_summary: str = "",
     pending_tasks_summary: str = "",
 ) -> Dict[str, str]:
-    """Generate a complete reply from OpenAI (gpt-4o-mini) or Ollama (llama3.2:1b / llama3)."""
+    """Generate a complete reply from Google Gemini or Ollama (llama3.2:1b / llama3)."""
     selected = (provider or "ollama").lower().strip()
-    complex_mode = is_complex_query(user_message)
+    if selected == "openai":
+        selected = "gemini"
     deep_reasoning = len(user_message) > 120 or len(user_message.split()) > 22 or any(
         kw in user_message.lower() for kw in COMPLEX_KEYWORDS
     )
+
+    if selected == "gemini":
+        status = check_gemini_status()
+        if not status["available"]:
+            raise RuntimeError(status["reason"])
+        system_prompt, contents = _build_gemini_payload(
+            user_message, history, schedule_summary, pending_tasks_summary, deep_reasoning
+        )
+        client = _get_gemini_client()
+        try:
+            response = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=contents,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.7,
+                ),
+            )
+        except Exception as exc:
+            raise RuntimeError(_format_gemini_error(exc)) from exc
+        reply = (getattr(response, "text", None) or "").strip()
+        if not reply:
+            raise RuntimeError("Gemini returned an empty response. Please try again.")
+        return {"reply": reply, "provider": "gemini", "model": GEMINI_MODEL}
+
     messages = _build_messages(
         user_message, history, schedule_summary, pending_tasks_summary, deep_reasoning
     )
-
-    if selected == "openai":
-        status = check_openai_status()
-        if not status["available"]:
-            raise RuntimeError(status["reason"])
-        client = _get_openai_client()
-        try:
-            completion = client.chat.completions.create(
-                model=OPENAI_MODEL,
-                messages=messages,  # type: ignore[arg-type]
-                temperature=0.7,
-            )
-        except Exception as exc:
-            raise RuntimeError(
-                f"OpenAI error: {exc}. You can switch to Ollama (Llama 3) in Settings."
-            ) from exc
-        reply = (completion.choices[0].message.content or "").strip()
-        return {"reply": reply, "provider": "openai", "model": OPENAI_MODEL}
 
     if selected == "ollama":
         status = check_ollama_status()
@@ -382,38 +467,43 @@ def stream_ai_reply(
     schedule_summary: str = "",
     pending_tasks_summary: str = "",
 ) -> Iterator[Dict[str, str]]:
-    """Stream tokens from OpenAI or Ollama, yielding metadata then delta chunks."""
+    """Stream tokens from Google Gemini or Ollama, yielding metadata then delta chunks."""
     selected = (provider or "ollama").lower().strip()
-    complex_mode = is_complex_query(user_message)
+    if selected == "openai":
+        selected = "gemini"
     deep_reasoning = len(user_message) > 120 or len(user_message.split()) > 22 or any(
         kw in user_message.lower() for kw in COMPLEX_KEYWORDS
     )
-    messages = _build_messages(
-        user_message, history, schedule_summary, pending_tasks_summary, deep_reasoning
-    )
 
-    if selected == "openai":
-        status = check_openai_status()
+    if selected == "gemini":
+        status = check_gemini_status()
         if not status["available"]:
             raise RuntimeError(status["reason"])
-        yield {"type": "meta", "provider": "openai", "model": OPENAI_MODEL}
-        client = _get_openai_client()
+        system_prompt, contents = _build_gemini_payload(
+            user_message, history, schedule_summary, pending_tasks_summary, deep_reasoning
+        )
+        yield {"type": "meta", "provider": "gemini", "model": GEMINI_MODEL}
+        client = _get_gemini_client()
         try:
-            stream = client.chat.completions.create(
-                model=OPENAI_MODEL,
-                messages=messages,  # type: ignore[arg-type]
-                temperature=0.7,
-                stream=True,
+            stream = client.models.generate_content_stream(
+                model=GEMINI_MODEL,
+                contents=contents,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.7,
+                ),
             )
             for chunk in stream:
-                delta = chunk.choices[0].delta.content if chunk.choices else None
+                delta = getattr(chunk, "text", None)
                 if delta:
                     yield {"type": "delta", "text": delta}
         except Exception as exc:
-            raise RuntimeError(
-                f"OpenAI error: {exc}. You can switch to Ollama (Llama 3) in Settings."
-            ) from exc
+            raise RuntimeError(_format_gemini_error(exc)) from exc
         return
+
+    messages = _build_messages(
+        user_message, history, schedule_summary, pending_tasks_summary, deep_reasoning
+    )
 
     if selected == "ollama":
         status = check_ollama_status()

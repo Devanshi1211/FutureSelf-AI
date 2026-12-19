@@ -9,8 +9,10 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.11.11"
-      - key: OPENAI_API_KEY
+      - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
       - key: OLLAMA_HOST
         sync: false
       - key: FUTURESELF_DB_PATH

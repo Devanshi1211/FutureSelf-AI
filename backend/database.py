@@ -69,8 +69,8 @@ class ChatHistory(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     message = Column(Text, nullable=False)
     response = Column(Text, nullable=False)
-    provider = Column(String, default="openai")
-    model = Column(String, default="gpt-4o-mini")
+    provider = Column(String, default="gemini")
+    model = Column(String, default="gemini-2.5-flash")
     timestamp = Column(DateTime, default=datetime.datetime.utcnow)
 
     user = relationship("User", back_populates="chats")
@@ -161,12 +161,16 @@ def init_db() -> None:
                     )
                 )
 
-        if not db.query(AppSetting).filter(AppSetting.key == "ai_provider").first():
+        provider_row = db.query(AppSetting).filter(AppSetting.key == "ai_provider").first()
+        if not provider_row:
             is_render = os.getenv("RENDER", "").lower() == "true"
-            has_openai = bool(os.getenv("OPENAI_API_KEY", "").strip())
-            has_custom_ollama = bool(os.getenv("OLLAMA_HOST", "").strip())
-            default_provider = "openai" if (is_render and has_openai and not has_custom_ollama) else "ollama"
+            has_custom_ollama = bool(os.getenv("OLLAMA_HOST", "").strip()) and not (
+                "127.0.0.1" in os.getenv("OLLAMA_HOST", "") or "localhost" in os.getenv("OLLAMA_HOST", "")
+            )
+            default_provider = "gemini" if (is_render and not has_custom_ollama) else "ollama"
             db.add(AppSetting(key="ai_provider", value=default_provider))
+        elif provider_row.value == "openai":
+            provider_row.value = "gemini"
         if not db.query(AppSetting).filter(AppSetting.key == "tts_enabled").first():
             db.add(AppSetting(key="tts_enabled", value="true"))
 
@@ -209,8 +213,8 @@ def save_chat(
     user: User,
     message: str,
     response: str,
-    provider: str = "openai",
-    model: str = "gpt-4o-mini",
+    provider: str = "gemini",
+    model: str = "gemini-2.5-flash",
 ) -> ChatHistory:
     chat = ChatHistory(
         user_id=user.id,
